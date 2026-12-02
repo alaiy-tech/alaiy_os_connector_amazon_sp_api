@@ -51,7 +51,12 @@ def checked_redirect_uri(redirect_to=None):
 	redirect_to = redirect_to.strip().rstrip("/")
 	if redirect_to == default or redirect_to in config.allowed_redirect_uris():
 		return redirect_to
-	raise frappe.PermissionError(_("{0} is not an allowed Amazon OAuth redirect URI.").format(redirect_to))
+	# Thrown, not raised: frappe.throw puts the reason in the response, so the caller can tell the user
+	# which URI to add to amazon_allowed_redirect_uris. A bare raise reaches the browser as a 403 with no
+	# reason at all.
+	frappe.throw(
+		_("{0} is not an allowed Amazon OAuth redirect URI.").format(redirect_to), frappe.PermissionError
+	)
 
 
 def _state_cache_key(state):

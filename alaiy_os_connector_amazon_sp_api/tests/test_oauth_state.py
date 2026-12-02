@@ -177,6 +177,18 @@ class TestRedirectOverride(UnitTestCase):
 		with self.assertRaises(frappe.PermissionError):
 			oauth.checked_redirect_uri("https://evil.example.com/amazon/callback")
 
+	def test_the_refusal_says_which_uri_in_the_response(self):
+		# frappe.throw, not a bare raise: the message log is what the response carries back to the caller.
+		with (
+			patch.object(oauth, "_", side_effect=lambda text: text),
+			patch.object(oauth.frappe, "throw", side_effect=frappe.PermissionError) as throw,
+		):
+			with self.assertRaises(frappe.PermissionError):
+				oauth.checked_redirect_uri("https://evil.example.com/amazon/callback")
+		message, exc = throw.call_args.args
+		self.assertIn("https://evil.example.com/amazon/callback", message)
+		self.assertIs(exc, frappe.PermissionError)
+
 	def test_an_unlisted_uri_is_refused_before_a_state_is_issued(self):
 		with self.assertRaises(frappe.PermissionError):
 			oauth.issue_state("seller-b", redirect_to="https://evil.example.com/cb")
