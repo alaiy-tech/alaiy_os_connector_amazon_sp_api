@@ -2088,18 +2088,41 @@ def _catalog_attributes(mp, row, connection=None):
 	images = _row_images(row)
 	if images:
 		attrs.update(_image_attributes(mp, images))
-	if row.get("price") is not None:
+	parent = bool(row.get("is_variation_parent"))
+	# A parent groups its children and is not for sale itself, so it carries no offer.
+	if row.get("price") is not None and not parent:
 		attrs["purchasable_offer"] = _price_attribute(mp, row.get("price"))
-	if row.get("quantity") is not None:
+	if row.get("quantity") is not None and not parent:
 		attrs["fulfillment_availability"] = _availability_attribute(
 			row.get("quantity"), row.get("fulfillment_channel")
 		)
 	identifier = _identifier_attributes(mp, row, connection)
 	if identifier:
 		attrs.update(identifier)
+	attrs.update(_family_attributes(mp, row))
 	# Last, so an operator can correct anything above by naming it explicitly.
 	attrs.update(_extra_attributes(row))
 	return attrs
+
+
+def _family_attributes(mp, row):
+	"""The links that make a new variation family: a parent SKU and children naming it.
+
+	Amazon requires all three on both levels once `parentage_level` is sent; only a
+	child's relationship names the parent. The theme's name must be one the product
+	type's schema lists (the caller picks it), so it is sent as given.
+	"""
+	parent_sku = _clean_text(row.get("parent_listing"))
+	if not row.get("is_variation_parent") and not parent_sku:
+		return {}
+	relationship = {"marketplace_id": mp.marketplace_id, "child_relationship_type": "variation"}
+	if parent_sku:
+		relationship["parent_sku"] = parent_sku
+	return {
+		"parentage_level": [{"marketplace_id": mp.marketplace_id, "value": "child" if parent_sku else "parent"}],
+		"child_parent_sku_relationship": [relationship],
+		"variation_theme": [{"name": row.get("variation_theme")}],
+	}
 
 
 # The two attributes that answer "how does Amazon identify this product?". One of
@@ -2330,6 +2353,21 @@ def create_asin(sku, marketplace=None):
 	issues = _issues_from(resp)
 	_raise_on_rejected_submission(resp, issues, _("product"))
 	return _record_submitted_creation(sku, resp, issues)
+
+
+def create_family(sku, marketplace=None):
+	"""Create a new variation family on Amazon: the parent SKU first, then each child.
+
+	A child names its parent's SKU, so the parent goes first. Each is its own
+	submission (`create_asin`), and the first one Amazon refuses stops the rest.
+	"""
+	children = frappe.get_all(
+		"Amazon Product Listing", filters={"parent_listing": sku}, pluck="name", order_by="name asc"
+	)
+	if not children:
+		frappe.throw(_("{0} has no child listings, so there is no family to create.").format(sku))
+	parent = create_asin(sku, marketplace=marketplace)
+	return {**parent, "children": [create_asin(child, marketplace=marketplace) for child in children]}
 
 
 def _record_submitted_creation(sku, response, issues):

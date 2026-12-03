@@ -341,3 +341,52 @@ class TestSuggestedExtraAttributes(UnitTestCase):
 				MARKETPLACE, row, listings._catalog_attributes(MARKETPLACE, row), ADVICE_SCHEMA
 			)
 		self.assertEqual(stub["item_type_keyword"], [{"value": "dog crate"}])
+
+
+class TestVariationFamily(UnitTestCase):
+	"""A new family goes up as a parent SKU and child SKUs that name it.
+
+	The parent is a grouping, not something anyone can buy: it carries the theme
+	and no offer. Each child carries the same theme and its parent's SKU.
+	"""
+
+	def test_a_parent_declares_itself_and_its_theme_and_has_no_offer(self):
+		attrs = _attributes(_row(is_variation_parent=1, variation_theme="COLOR/SIZE", price=499, quantity=5))
+		mp = MARKETPLACE.marketplace_id
+		self.assertEqual(attrs["parentage_level"], [{"marketplace_id": mp, "value": "parent"}])
+		self.assertEqual(attrs["child_parent_sku_relationship"], [{"marketplace_id": mp, "child_relationship_type": "variation"}])
+		self.assertEqual(attrs["variation_theme"], [{"name": "COLOR/SIZE"}])
+		self.assertNotIn("purchasable_offer", attrs)
+		self.assertNotIn("fulfillment_availability", attrs)
+
+	def test_a_child_names_its_parent_sku_and_keeps_its_offer(self):
+		attrs = _attributes(_row(parent_listing="FAMILY-1", variation_theme="COLOR", price=499, quantity=5))
+		mp = MARKETPLACE.marketplace_id
+		self.assertEqual(attrs["parentage_level"], [{"marketplace_id": mp, "value": "child"}])
+		self.assertEqual(
+			attrs["child_parent_sku_relationship"],
+			[{"marketplace_id": mp, "child_relationship_type": "variation", "parent_sku": "FAMILY-1"}],
+		)
+		self.assertEqual(attrs["variation_theme"], [{"name": "COLOR"}])
+		self.assertIn("purchasable_offer", attrs)
+
+	def test_a_single_listing_carries_no_family_links(self):
+		attrs = _attributes(_row(title="Single", price=499))
+		for name in ("parentage_level", "child_parent_sku_relationship", "variation_theme"):
+			self.assertNotIn(name, attrs)
+
+	def test_create_family_submits_the_parent_first_then_each_child(self):
+		submitted = []
+		with patch.object(listings, "create_asin", side_effect=lambda sku, marketplace=None: submitted.append(sku) or {"sku": sku, "action": "submitted"}), patch.object(
+			frappe, "get_all", return_value=["FAMILY-1-B", "FAMILY-1-A"]
+		) as children:
+			result = listings.create_family("FAMILY-1")
+		self.assertEqual(children.call_args.kwargs["filters"], {"parent_listing": "FAMILY-1"})
+		self.assertEqual(submitted, ["FAMILY-1", "FAMILY-1-B", "FAMILY-1-A"])
+		self.assertEqual([r["sku"] for r in result["children"]], ["FAMILY-1-B", "FAMILY-1-A"])
+		self.assertEqual(result["sku"], "FAMILY-1")
+
+	def test_a_family_with_no_children_is_refused_before_anything_is_sent(self):
+		with patch.object(listings, "create_asin") as create, patch.object(frappe, "get_all", return_value=[]):
+			self.assertRaises(frappe.ValidationError, listings.create_family, "FAMILY-1")
+		create.assert_not_called()
