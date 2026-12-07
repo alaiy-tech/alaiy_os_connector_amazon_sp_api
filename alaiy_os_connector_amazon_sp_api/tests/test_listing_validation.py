@@ -117,3 +117,71 @@ class TestProductTypeSheet(unittest.TestCase):
 
 	def test_variation_themes_come_from_the_variation_theme_attribute(self):
 		self.assertEqual(self.sheet["variation_themes"], ["SIZE", "COLOR/SIZE"])
+
+
+def _sent(client):
+	"""(path, params, body) of the one PUT a mocked client received."""
+	client.put.assert_called_once()
+	(path,), kwargs = client.put.call_args
+	return path, kwargs["params"], kwargs["body"]
+
+
+class _ListingCall(unittest.TestCase):
+	"""A mocked SP-API client behind the connection scope, for the two PUT callers."""
+
+	response = {}
+
+	def setUp(self):
+		self.client = MagicMock()
+		self.client.put.return_value = self.response
+		for p in (
+			patch.object(listings, "_connection", return_value=CONNECTION),
+			patch.object(listings, "_marketplace", return_value=MARKETPLACE),
+			patch.object(validation, "SpApiClient", return_value=self.client),
+		):
+			p.start()
+			self.addCleanup(p.stop)
+
+
+class TestValidateListing(_ListingCall):
+	response = {
+		"sku": "NG-1",
+		"status": "INVALID",
+		"submissionId": "dry-1",
+		"issues": [
+			{"code": "90220", "message": "'Brand' is required.", "severity": "ERROR", "attributeNames": ["brand"]},
+			{"code": "100", "message": "Title is long.", "severity": "WARNING", "attributeNames": ["item_name", "bullet_point"]},
+		],
+	}
+
+	def test_it_asks_for_a_validation_preview_not_a_submission(self):
+		validation.validate_listing("NG-1", "SHIRT", {"item_name": []})
+		path, params, body = _sent(self.client)
+		self.assertEqual(path, "/listings/2021-08-01/items/SELLER1/NG-1")
+		self.assertEqual(params["mode"], "VALIDATION_PREVIEW")
+		self.assertEqual(params["marketplaceIds"], MP_ID)
+		self.assertEqual(params["issueLocale"], "en_US")
+		self.assertEqual(body, {"productType": "SHIRT", "attributes": {"item_name": []}})
+
+	def test_errors_and_warnings_come_back_with_their_attribute_names(self):
+		result = validation.validate_listing("NG-1", "SHIRT", {})
+		self.assertEqual(result["status"], "INVALID")
+		self.assertEqual(
+			[(i["severity"], i["code"], i["attribute_names"]) for i in result["issues"]],
+			[("ERROR", "90220", "brand"), ("WARNING", "100", "item_name, bullet_point")],
+		)
+
+	def test_it_writes_nothing_locally(self):
+		with patch.object(frappe, "get_doc") as get_doc, patch.object(listings, "draft_listing") as draft:
+			validation.validate_listing("NG-1", "SHIRT", {})
+		get_doc.assert_not_called()
+		draft.assert_not_called()
+
+	def test_a_non_default_requirement_is_sent(self):
+		validation.validate_listing("NG-1", "SHIRT", {}, requirements="LISTING_OFFER_ONLY")
+		self.assertEqual(_sent(self.client)[2]["requirements"], "LISTING_OFFER_ONLY")
+
+	def test_a_http_failure_still_raises(self):
+		self.client.put.side_effect = SpApiError("boom", status_code=500)
+		with self.assertRaises(SpApiError):
+			validation.validate_listing("NG-1", "SHIRT", {})

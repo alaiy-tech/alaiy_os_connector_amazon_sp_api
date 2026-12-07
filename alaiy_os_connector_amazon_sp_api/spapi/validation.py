@@ -153,3 +153,46 @@ def product_type_sheet(product_type, marketplace_id=None):
 		},
 		"variation_themes": _capped_enum(themes)[0],
 	}
+
+
+def _put_listing(sku, product_type, attributes, requirements, preview):
+	"""PUT the listing and read the answer; an Amazon rejection is returned, never raised.
+
+	Returns (connection, marketplace, status, response, issues). HTTP and auth
+	failures still raise: they say nothing about the listing.
+	"""
+	conn = listings._connection()
+	mp = listings._marketplace()
+	body = {"productType": product_type, "attributes": attributes}
+	# Omitted for LISTING, as `create_asin` does: Amazon's default is the catalog
+	# entry, and that submission is the one already proven.
+	if requirements and requirements != "LISTING":
+		body["requirements"] = requirements
+	params = {"marketplaceIds": mp.marketplace_id, "issueLocale": DEFAULT_ISSUE_LOCALE}
+	if preview:
+		params["mode"] = "VALIDATION_PREVIEW"
+
+	try:
+		resp = SpApiClient(conn).put(
+			listings._seller_path(conn.selling_partner_id, sku), params=params, body=body, context="listing"
+		)
+	except SpApiError as e:
+		listings._handle_forbidden(e)
+
+	issues = listings._issues_from(resp)
+	status = ((resp or {}).get("status") or "").upper()
+	if any(i["severity"] == "ERROR" for i in issues):
+		status = "INVALID"
+	return conn, mp, status, resp, issues
+
+
+def validate_listing(sku, product_type, attributes, requirements="LISTING"):
+	"""Amazon's free dry run of a listing. Records nothing, on Amazon or here.
+
+	Returns {status, issues}. `status` is Amazon's (VALID or INVALID; INVALID
+	whenever an issue has severity ERROR). `issues` is a list of {code, message,
+	severity, attribute_names} where severity is ERROR or WARNING and
+	attribute_names is the affected attributes joined by ", ".
+	"""
+	_conn, _mp, status, _resp, issues = _put_listing(sku, product_type, attributes, requirements, preview=True)
+	return {"status": status, "issues": issues}
