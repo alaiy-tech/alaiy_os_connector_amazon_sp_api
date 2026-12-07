@@ -186,6 +186,15 @@ class TestValidateListing(_ListingCall):
 		with self.assertRaises(SpApiError):
 			validation.validate_listing("NG-1", "SHIRT", {})
 
+	def test_a_malformed_body_comes_back_as_issues_to_fix(self):
+		self.client.put.side_effect = SpApiError(
+			"bad", status_code=400,
+			body={"errors": [{"code": "InvalidInput", "message": "item_name is not an array"}]})
+		out = validation.validate_listing("NG-1", "SHIRT", {"item_name": "x"})
+		self.assertEqual(out["status"], "INVALID")
+		self.assertEqual(out["issues"][0]["code"], "InvalidInput")
+		self.assertEqual(out["issues"][0]["severity"], "ERROR")
+
 
 class TestSubmitListing(_ListingCall):
 	accepted = {"sku": "NG-1", "status": "ACCEPTED", "submissionId": "sub-9", "issues": []}

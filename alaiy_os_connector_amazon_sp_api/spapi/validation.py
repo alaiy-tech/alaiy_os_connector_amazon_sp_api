@@ -177,7 +177,17 @@ def _put_listing(sku, product_type, attributes, requirements, preview):
 			listings._seller_path(conn.selling_partner_id, sku), params=params, body=body, context="listing"
 		)
 	except SpApiError as e:
-		listings._handle_forbidden(e)
+		if e.status_code != 400:
+			listings._handle_forbidden(e)
+		# A 400 is Amazon refusing the body itself (a malformed attribute), which
+		# the author can fix just like a validation issue.
+		issues = [
+			{"code": err.get("code"), "message": err.get("message") or err.get("details"),
+			 "severity": "ERROR", "attribute_names": ""}
+			for err in ((e.body or {}).get("errors") or [])
+			if isinstance(err, dict)
+		] or [{"code": e.error_code, "message": e.message, "severity": "ERROR", "attribute_names": ""}]
+		return conn, mp, "INVALID", None, issues
 
 	issues = listings._issues_from(resp)
 	status = ((resp or {}).get("status") or "").upper()
