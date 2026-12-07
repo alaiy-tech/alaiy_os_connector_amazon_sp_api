@@ -222,13 +222,18 @@ def submit_listing(sku, product_type, attributes, requirements="LISTING"):
 	if status != "ACCEPTED":
 		return {"status": status, "submission_id": None, "issues": issues}
 
-	if not frappe.db.exists("Amazon Product Listing", sku):
-		listings.draft_listing(
-			sku,
-			product_type=product_type,
-			marketplace=mp.name,
-			connection=conn.name,
-			ignore_permissions=True,
-		)
-	recorded = listings._record_submitted_creation(sku, resp, issues)
-	return {"status": status, "submission_id": recorded["submission_id"], "issues": issues}
+	# Amazon has the submission now; a failed local record must not hide its id.
+	try:
+		if not frappe.db.exists("Amazon Product Listing", sku):
+			listings.draft_listing(
+				sku,
+				product_type=product_type,
+				marketplace=mp.name,
+				connection=conn.name,
+				ignore_permissions=True,
+			)
+		submission_id = listings._record_submitted_creation(sku, resp, issues)["submission_id"]
+	except Exception:
+		frappe.log_error(frappe.get_traceback(), f"submit_listing: could not record {sku}")
+		submission_id = (resp or {}).get("submissionId")
+	return {"status": status, "submission_id": submission_id, "issues": issues}
