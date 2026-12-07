@@ -185,3 +185,49 @@ class TestValidateListing(_ListingCall):
 		self.client.put.side_effect = SpApiError("boom", status_code=500)
 		with self.assertRaises(SpApiError):
 			validation.validate_listing("NG-1", "SHIRT", {})
+
+
+class TestSubmitListing(_ListingCall):
+	accepted = {"sku": "NG-1", "status": "ACCEPTED", "submissionId": "sub-9", "issues": []}
+	rejected = {
+		"status": "INVALID",
+		"submissionId": "sub-10",
+		"issues": [{"code": "90244", "message": "Bad value.", "severity": "ERROR", "attributeNames": ["country_of_origin"]}],
+	}
+
+	def _submit(self, response, registered=True):
+		self.client.put.return_value = response
+		with (
+			patch.object(frappe, "db", MagicMock(**{"exists.return_value": registered})),
+			patch.object(listings, "draft_listing") as draft,
+			patch.object(
+				listings,
+				"_record_submitted_creation",
+				side_effect=lambda sku, resp, issues: {"submission_id": resp["submissionId"]},
+			) as record,
+		):
+			result = validation.submit_listing("NG-1", "SHIRT", {"brand": []})
+		return result, record, draft
+
+	def test_it_is_a_real_submission_not_a_preview(self):
+		self._submit(self.accepted)
+		self.assertNotIn("mode", _sent(self.client)[1])
+
+	def test_an_accepted_submission_is_recorded_with_its_id(self):
+		result, record, _draft = self._submit(self.accepted)
+		self.assertEqual(result, {"status": "ACCEPTED", "submission_id": "sub-9", "issues": []})
+		record.assert_called_once_with("NG-1", self.accepted, [])
+
+	def test_a_sku_not_in_the_register_is_drafted_before_recording(self):
+		_result, _record, draft = self._submit(self.accepted, registered=False)
+		draft.assert_called_once_with(
+			"NG-1", product_type="SHIRT", marketplace="Amazon.in", connection="Buyer A", ignore_permissions=True
+		)
+
+	def test_a_rejection_returns_its_issues_without_raising_or_recording(self):
+		result, record, draft = self._submit(self.rejected, registered=False)
+		self.assertEqual(result["status"], "INVALID")
+		self.assertIsNone(result["submission_id"])
+		self.assertEqual(result["issues"][0]["attribute_names"], "country_of_origin")
+		record.assert_not_called()
+		draft.assert_not_called()

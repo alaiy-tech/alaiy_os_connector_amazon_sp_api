@@ -196,3 +196,29 @@ def validate_listing(sku, product_type, attributes, requirements="LISTING"):
 	"""
 	_conn, _mp, status, _resp, issues = _put_listing(sku, product_type, attributes, requirements, preview=True)
 	return {"status": status, "issues": issues}
+
+
+def submit_listing(sku, product_type, attributes, requirements="LISTING"):
+	"""Submit a listing to Amazon for real, and record the submission.
+
+	Returns {status, submission_id, issues}. An Amazon rejection comes back as
+	status INVALID with its issues and `submission_id` None, and records nothing.
+	On ACCEPTED the register row is stamped `pending` with the submission id, so
+	`reconcile_pending_submissions` follows it up, exactly as for `create_asin`.
+	The row is created first when the SKU is not in the register yet. ACCEPTED
+	means queued, not live.
+	"""
+	conn, mp, status, resp, issues = _put_listing(sku, product_type, attributes, requirements, preview=False)
+	if status != "ACCEPTED":
+		return {"status": status, "submission_id": None, "issues": issues}
+
+	if not frappe.db.exists("Amazon Product Listing", sku):
+		listings.draft_listing(
+			sku,
+			product_type=product_type,
+			marketplace=mp.name,
+			connection=conn.name,
+			ignore_permissions=True,
+		)
+	recorded = listings._record_submitted_creation(sku, resp, issues)
+	return {"status": status, "submission_id": recorded["submission_id"], "issues": issues}
