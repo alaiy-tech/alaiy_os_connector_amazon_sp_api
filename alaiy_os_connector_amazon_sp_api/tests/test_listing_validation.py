@@ -1,0 +1,119 @@
+# Copyright (c) 2026, Alaiy and contributors
+# For license information, please see license.txt
+"""Unit tests for reading a product type's sheet, the dry run, and the submission.
+
+The SP-API client is mocked, so nothing here reaches Amazon. Plain unittest on
+purpose: none of it needs a site, and `frappe.local` is never touched.
+"""
+
+import unittest
+from unittest.mock import MagicMock, patch
+
+import frappe
+
+from alaiy_os_connector_amazon_sp_api.spapi import listings, product_types, validation
+from alaiy_os_connector_amazon_sp_api.spapi.client import SpApiError
+
+MP_ID = "A21TJRUUN4KGV"
+MARKETPLACE = frappe._dict(name="Amazon.in", marketplace_id=MP_ID, currency="INR", language="en_IN")
+CONNECTION = frappe._dict(name="Buyer A", selling_partner_id="SELLER1")
+
+
+def _text(max_length=None, enum=None, min_length=None):
+	value = {"type": "string"}
+	if max_length:
+		value["maxLength"] = max_length
+	if min_length:
+		value["minLength"] = min_length
+	if enum:
+		value["enum"] = enum
+	return {"type": "array", "items": {"type": "object", "properties": {"value": value}}}
+
+
+SCHEMA = {
+	"required": ["item_name", "brand", "country_of_origin"],
+	"properties": {
+		"item_name": {"title": "Item Name", **_text(max_length=200, min_length=1), "maxItems": 1, "examples": [[{"value": "Cotton shirt"}]]},
+		"brand": {"title": "Brand", **_text(max_length=50)},
+		"country_of_origin": {"title": "Country of Origin", **_text(enum=["CN", "IN", "US"])},
+		"supplier_declared_dg_hz_regulation": {"title": "DG Regulation", **_text(enum=["ghs", "not_applicable"])},
+		"ghs_classification_class": {"title": "GHS Class", **_text()},
+		"item_weight": {
+			"title": "Item Weight",
+			"type": "array",
+			"items": {
+				"type": "object",
+				"properties": {"value": {"type": "number"}, "unit": {"type": "string", "enum": ["grams", "kilograms"]}},
+			},
+		},
+		"variation_theme": {
+			"title": "Variation Theme",
+			"type": "array",
+			"items": {"type": "object", "properties": {"name": {"enum": ["SIZE", "COLOR/SIZE"]}}},
+		},
+	},
+	"allOf": [
+		{
+			"if": {
+				"required": ["supplier_declared_dg_hz_regulation"],
+				"properties": {"supplier_declared_dg_hz_regulation": {"contains": {"properties": {"value": {"const": "ghs"}}}}},
+			},
+			"then": {"required": ["ghs_classification_class"]},
+		},
+		{"if": {"required": ["item_weight"]}, "then": {"required": ["item_name"]}},
+	],
+}
+
+
+class TestProductTypeSheet(unittest.TestCase):
+	def setUp(self):
+		patches = [
+			patch.object(listings, "_marketplace", return_value=MARKETPLACE),
+			patch.object(product_types, "get_definition", return_value=SCHEMA),
+		]
+		self.get_definition = patches[1].start()
+		patches[0].start()
+		for p in patches:
+			self.addCleanup(p.stop)
+		self.sheet = validation.product_type_sheet("SHIRT")
+
+	def test_it_reads_the_definition_for_listing_in_this_marketplace(self):
+		self.assertEqual(self.sheet["product_type"], "SHIRT")
+		self.get_definition.assert_called_once_with("SHIRT", marketplace="Amazon.in")
+
+	def test_required_attributes_are_listed(self):
+		self.assertEqual(self.sheet["required"], ["item_name", "brand", "country_of_origin"])
+
+	def test_if_then_clauses_become_conditional_requirements(self):
+		self.assertEqual(
+			self.sheet["conditional"],
+			[
+				{"attribute": "ghs_classification_class", "when": "supplier_declared_dg_hz_regulation is ghs"},
+				{"attribute": "item_name", "when": "item_weight is set"},
+			],
+		)
+
+	def test_limits_and_enums_are_read_off_the_value(self):
+		attrs = self.sheet["attributes"]
+		self.assertEqual(attrs["item_name"]["max_length"], 200)
+		self.assertEqual(attrs["item_name"]["min_length"], 1)
+		self.assertEqual(attrs["item_name"]["max_items"], 1)
+		self.assertEqual(attrs["item_name"]["examples"], [[{"value": "Cotton shirt"}]])
+		self.assertEqual(attrs["country_of_origin"]["enum"], ["CN", "IN", "US"])
+		self.assertEqual(attrs["brand"]["title"], "Brand")
+
+	def test_an_attribute_with_a_unit_names_its_other_fields(self):
+		self.assertEqual(
+			self.sheet["attributes"]["item_weight"]["fields"],
+			{"unit": {"type": "string", "enum": ["grams", "kilograms"]}},
+		)
+
+	def test_a_long_enum_is_capped_and_says_how_long_it_was(self):
+		schema = {"properties": {"color": {"title": "Color", **_text(enum=[f"c{i}" for i in range(120)])}}}
+		with patch.object(product_types, "get_definition", return_value=schema):
+			entry = validation.product_type_sheet("SHIRT")["attributes"]["color"]
+		self.assertEqual(len(entry["enum"]), 50)
+		self.assertEqual(entry["enum_total"], 120)
+
+	def test_variation_themes_come_from_the_variation_theme_attribute(self):
+		self.assertEqual(self.sheet["variation_themes"], ["SIZE", "COLOR/SIZE"])
